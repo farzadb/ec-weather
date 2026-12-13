@@ -4,6 +4,7 @@ import time
 
 import aiohttp
 import pytest
+from freezegun import freeze_time
 from homeassistant.core import HomeAssistant
 from ec_weather.api_client import FetchError
 
@@ -377,6 +378,42 @@ class TestDailyForecast:
         # Last day might have temp_low=None — should not crash
         assert "period" in last
         assert "temp_high" in last
+
+    async def _fetch_daily(self, hass: HomeAssistant, aioclient_mock, data: dict) -> list:
+        # The fixture is Huntingdon, QC; its forecast was issued 2026-03-22T19:45Z
+        # (15:45 EDT, Sunday), so its first period "Tonight" is Sunday night.
+        await hass.config.async_set_time_zone("America/Toronto")
+        aioclient_mock.get(
+            "https://api.weather.gc.ca/collections/citypageweather-realtime"
+            "/items/on-118?f=json&lang=en&skipGeometry=true",
+            json=data,
+        )
+        result = await _make_coordinator(hass)._async_update_data()
+        return result["daily"]
+
+    @freeze_time("2026-03-23T05:30:00Z")  # 01:30 EDT Monday, before EC's next issue
+    async def test_daily_dates_follow_issue_date_after_midnight(
+        self, hass: HomeAssistant, aioclient_mock
+    ):
+        """Periods are dated from EC's issue time, not the clock."""
+        daily = await self._fetch_daily(hass, aioclient_mock, load_fixture("citypage_weather.json"))
+
+        assert [(d["period"], d["date"]) for d in daily[:2]] == [
+            ("Tonight", "2026-03-22"),
+            ("Monday", "2026-03-23"),
+        ]
+
+    @freeze_time("2026-03-22T20:00:00Z")  # 16:00 EDT Sunday
+    async def test_daily_dates_fall_back_to_today_without_issue_time(
+        self, hass: HomeAssistant, aioclient_mock
+    ):
+        """Without forecastGroup.timestamp, the local date is used as before."""
+        data = load_fixture("citypage_weather.json")
+        del data["properties"]["forecastGroup"]["timestamp"]
+
+        daily = await self._fetch_daily(hass, aioclient_mock, data)
+
+        assert (daily[0]["period"], daily[0]["date"]) == ("Tonight", "2026-03-22")
 
 
 # ---------------------------------------------------------------------------

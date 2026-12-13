@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -31,6 +31,20 @@ from ..parsing import (
 from .base import OnDemandCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _forecast_issue_date(props: dict, lang: str) -> date | None:
+    """Local date on which EC issued the daily forecast, or None if unknown.
+
+    EC names periods relative to the issue time ("Tonight" is the evening it
+    was issued), so dating them from the clock shifts every day by one between
+    local midnight and EC's next issue.
+    """
+    timestamp = loc((props.get("forecastGroup") or {}).get("timestamp"), lang)
+    issued = dt_util.parse_datetime(timestamp) if isinstance(timestamp, str) else None
+    if issued is None:
+        return None
+    return dt_util.as_local(issued).date()
 
 
 class ECWeatherCoordinator(OnDemandCoordinator):
@@ -144,7 +158,7 @@ class ECWeatherCoordinator(OnDemandCoordinator):
                 hourly = self.data.get("hourly", []) if self.data else []
 
             try:
-                local_today = dt_util.now().date()
+                local_today = _forecast_issue_date(props, lang) or dt_util.now().date()
                 daily = parse_daily(daily_items, lang, today=local_today)
             except (KeyError, TypeError, ValueError):
                 _LOGGER.exception("EC weather: failed to parse daily forecast")
